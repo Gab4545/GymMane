@@ -1,0 +1,83 @@
+name: Build with LibrePods patch
+
+# Run it by hand: Actions tab -> "Build with LibrePods patch" -> Run workflow.
+# It applies gymmane-librepods-hrm.patch (uploaded at the root of your fork) to the exact upstream commit the
+# patch was written for, builds an arm64 APK and attaches it to the run. No secret is needed.
+
+on:
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: '3.41.9'
+  BASE_SHA: ab5e906045d403a198e6a0aeff32cb06b508a11e
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout your fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Keep the patch aside
+        run: |
+          mkdir -p "$RUNNER_TEMP/p"
+          cp ./*.patch "$RUNNER_TEMP/p/"
+          ls -la "$RUNNER_TEMP/p"
+
+      - name: Check out the upstream commit the patch was made for
+        run: |
+          git remote add upstream https://github.com/InlitX/GymMane.git
+          git fetch --quiet upstream main
+          git checkout --detach "$BASE_SHA"
+
+      - name: Apply the patch
+        run: git -c user.name=ci -c user.email=ci@example.invalid am --3way "$RUNNER_TEMP"/p/*.patch
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install dependencies (also regenerates the translations)
+        run: flutter pub get
+
+      - name: Build the APK
+        shell: bash
+        run: flutter build apk --release --target-platform android-arm64 2>&1 | tee build.log
+
+      - name: Run the tests (does not block the APK)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: flutter test 2>&1 | tee test.log
+
+      - name: Name the APK
+        run: cp build/app/outputs/flutter-apk/app-release.apk GymMane-librepods-arm64.apk
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GymMane-APK
+          path: GymMane-librepods-arm64.apk
+          if-no-files-found: error
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GymMane-logs
+          path: |
+            build.log
+            test.log
+          if-no-files-found: ignore
