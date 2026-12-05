@@ -2,7 +2,8 @@ name: Build with LibrePods patch
 
 # Run it by hand: Actions tab -> "Build with LibrePods patch" -> Run workflow.
 # It applies gymmane-librepods-hrm.patch (uploaded at the root of your fork) to the exact upstream commit the
-# patch was written for, builds an arm64 APK and attaches it to the run. No secret is needed.
+# patch was written for, turns it into a copy that installs NEXT TO your GymMane (id com.gymmane.app.librepods),
+# builds an arm64 APK and attaches it to the run. No secret is needed.
 
 on:
   workflow_dispatch:
@@ -35,6 +36,13 @@ jobs:
 
       - name: Apply the patch
         run: git -c user.name=ci -c user.email=ci@example.invalid am --3way "$RUNNER_TEMP"/p/*.patch
+
+      - name: Make a copy that installs next to your GymMane
+        # Different application id and name: your original GymMane and its data stay untouched.
+        run: |
+          sed -i 's/applicationId = "com.gymmane.app"/applicationId = "com.gymmane.app.librepods"/' android/app/build.gradle.kts
+          grep -q 'applicationId = "com.gymmane.app.librepods"' android/app/build.gradle.kts
+          sed -i 's/android:label="GymMane"/android:label="GymMane LibrePods"/g' android/app/src/main/AndroidManifest.xml
 
       - name: Set up Java
         uses: actions/setup-java@v4
