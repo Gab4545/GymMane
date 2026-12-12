@@ -1,4 +1,4 @@
-From 477ec81876de423aecf8787746756e51002e4f8e Mon Sep 17 00:00:00 2001
+From d7782538f3550299e7963284aa3f07bb1fa0511c Mon Sep 17 00:00:00 2001
 From: dev <dev@example.invalid>
 Date: Sat, 5 Dec 2026 08:50:16 +0000
 Subject: [PATCH] Start and stop AirPods heart rate in LibrePods with the
@@ -22,22 +22,20 @@ The option is off by default and asks for the Health Connect heart rate read
 permission when switched on.
 ---
  android/app/src/main/AndroidManifest.xml      |   1 +
- .../kotlin/com/gymmane/app/LibrePodsBridge.kt | 127 ++++++++++
+ .../kotlin/com/gymmane/app/LibrePodsBridge.kt | 112 +++++++++
  .../kotlin/com/gymmane/app/MainActivity.kt    |   1 +
- docs/librepods-heart-rate.md                  |  13 +
  lib/l10n/app_en.arb                           |   3 +
  lib/main.dart                                 |   3 +
  lib/screens/session_screen.dart               |  17 ++
  lib/screens/settings_screen.dart              |  13 +
- lib/services/librepods_hrm.dart               | 221 +++++++++++++++++
+ lib/services/librepods_hrm.dart               | 203 +++++++++++++++
  lib/state/fit_state.dart                      |   3 +
- lib/state/settings_state.dart                 |  17 ++
- lib/state/workout_state.dart                  |   7 +
+ lib/state/settings_state.dart                 |  15 ++
+ lib/state/workout_state.dart                  |   5 +
  test/librepods_hrm_test.dart                  | 232 ++++++++++++++++++
  test/pending_translation_keys.txt             |   3 +
- 14 files changed, 661 insertions(+)
+ 13 files changed, 611 insertions(+)
  create mode 100644 android/app/src/main/kotlin/com/gymmane/app/LibrePodsBridge.kt
- create mode 100644 docs/librepods-heart-rate.md
  create mode 100644 lib/services/librepods_hrm.dart
  create mode 100644 test/librepods_hrm_test.dart
 
@@ -55,10 +53,10 @@ index 388d698..c9422ae 100644
              <data android:mimeType="text/plain"/>
 diff --git a/android/app/src/main/kotlin/com/gymmane/app/LibrePodsBridge.kt b/android/app/src/main/kotlin/com/gymmane/app/LibrePodsBridge.kt
 new file mode 100644
-index 0000000..5eddf59
+index 0000000..27a42a7
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/gymmane/app/LibrePodsBridge.kt
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,112 @@
 +package com.gymmane.app
 +
 +import android.content.ComponentName
@@ -74,16 +72,6 @@ index 0000000..5eddf59
 +import android.os.RemoteException
 +import io.flutter.plugin.common.MethodChannel
 +
-+/**
-+ * Asks LibrePods to run AirPods heart rate monitoring while a workout is running.
-+ *
-+ * Talks to LibrePods' bound `HrmControlService` (see LibrePods docs/EXTERNAL_HRM_API.md). Everything stays
-+ * on the device and needs no permission here. The binding belongs to the application context, so it
-+ * outlives the activity. If this process dies, Android tells LibrePods and it stops monitoring.
-+ *
-+ * Heart rate data is not handled here: LibrePods still writes it to Health Connect and GymMane still
-+ * reads it from there, unchanged.
-+ */
 +object LibrePodsBridge {
 +    const val CHANNEL = "gymmane/librepods"
 +
@@ -94,8 +82,6 @@ index 0000000..5eddf59
 +
 +    private val main = Handler(Looper.getMainLooper())
 +
-+    // LibrePods answers every message; we do not need the answers, but a Messenger is required so that
-+    // LibrePods can notice if we die.
 +    private val replies = Messenger(Handler(Looper.getMainLooper()) { true })
 +
 +    private var service: Messenger? = null
@@ -105,7 +91,6 @@ index 0000000..5eddf59
 +    private val connection = object : ServiceConnection {
 +        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
 +            service = Messenger(binder)
-+            // Also runs again after LibrePods restarts: the request is re-sent (it is idempotent).
 +            if (wanted) send(MSG_REQUEST_START)
 +        }
 +
@@ -164,11 +149,9 @@ index 0000000..5eddf59
 +        wanted = false
 +        if (service != null) send(MSG_RELEASE)
 +        if (bound) {
-+            // Unbinding also makes LibrePods drop our request, whatever happens to the message above.
 +            try {
 +                context.unbindService(connection)
 +            } catch (e: IllegalArgumentException) {
-+                // not registered
 +            }
 +        }
 +        bound = false
@@ -198,25 +181,6 @@ index 2697bbc..298897d 100644
          BackupBridge.attach(this, MethodChannel(messenger, BackupBridge.CHANNEL))
          SoundBridge.attach(this, MethodChannel(messenger, SoundBridge.CHANNEL))
          AppIconBridge.attach(this, MethodChannel(messenger, AppIconBridge.CHANNEL))
-diff --git a/docs/librepods-heart-rate.md b/docs/librepods-heart-rate.md
-new file mode 100644
-index 0000000..4ee42a4
---- /dev/null
-+++ b/docs/librepods-heart-rate.md
-@@ -0,0 +1,13 @@
-+# AirPods heart rate with LibrePods (Android, optional)
-+
-+Settings → "Control AirPods heart rate with LibrePods" (off by default).
-+
-+When on, GymMane asks LibrePods to run heart rate monitoring on AirPods Pro 3 while a live workout is
-+running, and to stop it when the workout is paused, finished or discarded.
-+
-+* Only a start/stop request goes from GymMane to LibrePods, on the device. No network, no new permission
-+  (just a package-visibility `<queries>` entry for `me.kavishdevar.librepods`).
-+* Heart rate data is untouched: LibrePods → Health Connect → GymMane, as before.
-+* If GymMane crashes or is closed, Android tells LibrePods and it stops monitoring.
-+* GymMane only stops monitoring it started itself. If you started it from LibrePods, it stays on.
-+* Needs a LibrePods build from the `android/rewrite` branch that includes the external control API.
 diff --git a/lib/l10n/app_en.arb b/lib/l10n/app_en.arb
 index ba08d66..8e98363 100644
 --- a/lib/l10n/app_en.arb
@@ -334,10 +298,10 @@ index 2d2b08e..f33d6b6 100644
          (t.miniBodySetting, PhosphorIconsRegular.person),
 diff --git a/lib/services/librepods_hrm.dart b/lib/services/librepods_hrm.dart
 new file mode 100644
-index 0000000..a56e57f
+index 0000000..ccfe5c2
 --- /dev/null
 +++ b/lib/services/librepods_hrm.dart
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,203 @@
 +import 'dart:async';
 +
 +import 'package:flutter/foundation.dart';
@@ -347,19 +311,11 @@ index 0000000..a56e57f
 +import 'health_metrics.dart';
 +import 'host.dart';
 +
-+/// Tells LibrePods to run AirPods heart rate monitoring while a workout is running.
-+///
-+/// Only a start/stop request travels between the apps, on the device itself. The heart rate data keeps
-+/// going LibrePods → Health Connect → GymMane exactly as before.
-+///
-+/// [sync] is cheap and idempotent: call it with what you want after any change. It never throws, so a
-+/// missing or broken LibrePods can't get in the way of a workout.
 +class LibrePodsHrm {
 +  LibrePodsHrm._();
 +
 +  static const _channel = MethodChannel('gymmane/librepods');
 +
-+  /// After a failed request, wait this long before trying again (unless the app returns to the front).
 +  static const retryAfter = Duration(seconds: 60);
 +
 +  @visibleForTesting
@@ -370,7 +326,6 @@ index 0000000..a56e57f
 +
 +  static bool _wanted = false;
 +  static bool _held = false;
-+  // We don't know what a previous run of the app left behind, so the first "not wanted" releases once.
 +  static bool _unsure = true;
 +  static bool _busy = false;
 +  static bool _dirty = false;
@@ -422,8 +377,6 @@ index 0000000..a56e57f
 +    _updatePolling();
 +  }
 +
-+  // Read the live heart rate only while a workout is running, LibrePods accepted the request and the
-+  // app is in front: no background polling.
 +  static void _updatePolling() => LiveHeartRate.setActive(isSupported() && _wanted && _held && _foreground);
 +
 +  static Future<void> _apply() async {
@@ -482,8 +435,6 @@ index 0000000..a56e57f
 +class _Lifecycle with WidgetsBindingObserver {
 +  @override
 +  void didChangeAppLifecycleState(AppLifecycleState state) {
-+    // Back in front: re-assert what we want. LibrePods may have been restarted meanwhile, and the
-+    // request is idempotent on its side.
 +    if (state == AppLifecycleState.resumed) {
 +      LibrePodsHrm._setForeground(true);
 +      unawaited(LibrePodsHrm.sync(LibrePodsHrm._wanted, force: true));
@@ -493,13 +444,9 @@ index 0000000..a56e57f
 +  }
 +}
 +
-+/// The latest heart rate sample that LibrePods wrote to Health Connect, for the workout screen.
-+///
-+/// This only reads, through the existing Health Connect reader. Nothing about that pipeline changes.
 +class LiveHeartRate {
 +  LiveHeartRate._();
 +
-+  /// Current beats per minute, or null when there is no recent sample.
 +  static final ValueNotifier<int?> bpm = ValueNotifier<int?>(null);
 +
 +  static const interval = Duration(seconds: 1);
@@ -511,7 +458,6 @@ index 0000000..a56e57f
 +
 +  static Timer? _timer;
 +  static bool _reading = false;
-+  // Bumped on every stop, so a read that finishes after it can't publish a stale value.
 +  static int _generation = 0;
 +
 +  static bool get isPolling => _timer != null;
@@ -588,7 +534,7 @@ index 0aa74a3..2c0d0af 100644
      autoProgress = 'off';
      Beeper.instance.chimeOn = true;
 diff --git a/lib/state/settings_state.dart b/lib/state/settings_state.dart
-index 06e4027..6be70b6 100644
+index 06e4027..612abf9 100644
 --- a/lib/state/settings_state.dart
 +++ b/lib/state/settings_state.dart
 @@ -44,6 +44,7 @@ mixin SettingsState on FitCore, ToolsState, LibraryState {
@@ -599,7 +545,7 @@ index 06e4027..6be70b6 100644
    bool streakByGoal = false;
    String autoProgress = 'off';
    static const autoProgressModes = ['off', 'weight', 'reps'];
-@@ -503,6 +504,22 @@ mixin SettingsState on FitCore, ToolsState, LibraryState {
+@@ -503,6 +504,20 @@ mixin SettingsState on FitCore, ToolsState, LibraryState {
      notifyListeners();
    }
  
@@ -609,8 +555,6 @@ index 06e4027..6be70b6 100644
 +    notifyListeners();
 +  }
 +
-+  /// Turns the option on or off. Switching it on also asks Health Connect for the permission to read
-+  /// heart rate (needed only for the live number on the workout screen; LibrePods itself does not need it).
 +  Future<void> setLibrePodsHrm(bool on) async {
 +    if (librePodsHrm == on) return;
 +    toggleLibrePodsHrm();
@@ -623,16 +567,14 @@ index 06e4027..6be70b6 100644
  
    double get textFactor => switch (textSize) {
 diff --git a/lib/state/workout_state.dart b/lib/state/workout_state.dart
-index 73806f8..c60c2e8 100644
+index 73806f8..fffa246 100644
 --- a/lib/state/workout_state.dart
 +++ b/lib/state/workout_state.dart
-@@ -2775,5 +2775,12 @@ mixin WorkoutState on FitCore, SettingsState, LibraryState, PlacesState, StatsSt
+@@ -2775,5 +2775,10 @@ mixin WorkoutState on FitCore, SettingsState, LibraryState, PlacesState, StatsSt
    void discardSession() => saveAndExit();
  
    bool get isSessionActive => route == 'session' && session != null && !session!.complete;
 +
-+  /// A live workout that is being timed right now. Unlike [isSessionActive] this does not depend on
-+  /// which screen is open, and it is false while paused, finished or when logging a past day.
 +  bool get isWorkoutRunning {
 +    final s = session;
 +    return s != null && !s.complete && !s.manual && !sessionPaused;
