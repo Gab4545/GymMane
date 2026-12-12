@@ -1,0 +1,78 @@
+name: Create pull request branch
+
+# Run it by hand: Actions tab -> "Create pull request branch" -> Run workflow.
+# It applies gymmane-librepods-hrm.patch to the upstream commit it was written for, as a single commit in YOUR
+# name, formats the changed Dart files, regenerates the translations, and pushes the result to your fork as the
+# branch feature/librepods-heart-rate. The side-by-side copy (different application id) is NOT part of it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.41.9'
+  BASE_SHA: ab5e906045d403a198e6a0aeff32cb06b508a11e
+  BRANCH: feature/librepods-heart-rate
+
+jobs:
+  branch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout your fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Keep the patch aside
+        run: |
+          mkdir -p "$RUNNER_TEMP/p"
+          cp ./*.patch "$RUNNER_TEMP/p/"
+
+      - name: Start from the upstream commit
+        run: |
+          git remote add upstream https://github.com/InlitX/GymMane.git
+          git fetch --quiet upstream main
+          git checkout -B "$BRANCH" "$BASE_SHA"
+
+      - name: Apply the patch in your name
+        run: |
+          NAME="${{ github.actor }}"
+          EMAIL="${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          sed -i "s|^From: .*|From: $NAME <$EMAIL>|" "$RUNNER_TEMP"/p/*.patch
+          git -c user.name="$NAME" -c user.email="$EMAIL" am --3way "$RUNNER_TEMP"/p/*.patch
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Regenerate the translations and format the changed files
+        run: |
+          flutter pub get
+          git diff --name-only "$BASE_SHA" HEAD -- '*.dart' | xargs -r dart format
+          git add lib test
+          git status --short
+          git diff --cached --stat
+
+      - name: Fold those changes into the commit
+        run: |
+          NAME="${{ github.actor }}"
+          EMAIL="${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          if ! git diff --cached --quiet; then
+            git -c user.name="$NAME" -c user.email="$EMAIL" commit --amend --no-edit
+          fi
+          git log --format='%h %an <%ae> %s' -2
+
+      - name: Analyze (does not block)
+        continue-on-error: true
+        run: flutter analyze
+
+      - name: Push the branch to your fork
+        run: |
+          git push --force origin "$BRANCH"
+          echo "Branch pushed: https://github.com/${{ github.repository }}/tree/$BRANCH"
